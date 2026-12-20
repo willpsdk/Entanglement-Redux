@@ -42,6 +42,13 @@ namespace Entanglement.Data
 
             PhysicsRig physicsRig = playerRig.physicsRig;
             playerPhysBody = physicsRig.physBody;
+            try {
+                EntangleLogger.Log("[Rig] PhysicsRig hierarchy: PuppetMasters=" +
+                    physicsRig.GetComponentsInChildren<PuppetMasta.PuppetMaster>(true).Length +
+                    ", configurable joints=" + physicsRig.GetComponentsInChildren<ConfigurableJoint>(true).Length +
+                    ", rigidbodies=" + physicsRig.GetComponentsInChildren<Rigidbody>(true).Length +
+                    ", PuppetMaster on rig or parent=" + (physicsRig.GetComponentInParent<PuppetMasta.PuppetMaster>() != null));
+            } catch (Exception e) { EntangleLogger.Warn("[Rig] " + e.Message); }
             playerGrounder = playerPhysBody.physG;
             playerLeftHand = physicsRig.leftHand;
             playerRightHand = physicsRig.rightHand;

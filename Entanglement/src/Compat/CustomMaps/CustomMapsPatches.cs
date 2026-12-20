@@ -64,9 +64,14 @@ namespace Entanglement.Compat.CustomMaps {
                     Patcher.Patch(postMapLoadInfo, null, new HarmonyMethod(postMapLoadPostfix));
 
                 if (customMaps != null) {
+                    EventInfo loaded = customMaps.GetEvent("OnCustomMapLoad", BindingFlags.Public | BindingFlags.Static);
+                    if (loaded != null) {
+                        loaded.AddEventHandler(null, (Action<string>)MapLoaded);
+                        hasCompletionEvent = true;
+                    }
                     EventInfo beforeLoad = customMaps.GetEvent("BeforeCustomMapLoad", BindingFlags.Public | BindingFlags.Static);
                     if (beforeLoad != null)
-                        beforeLoad.AddEventHandler(null, (Action<string>)HostLoadingMap);
+                        beforeLoad.AddEventHandler(null, (Action<string>)BeforeBundle);
                 }
             }
 
@@ -86,7 +91,31 @@ namespace Entanglement.Compat.CustomMaps {
         #region CM 2.0.0+
 
         // Update our list of spawnables
-        public static void PostScenePass_Postfix() => SpawnableData.GetData();
+        public static void PostScenePass_Postfix() {
+            if (!hasCompletionEvent && GameObject.Find("CUSTOM_MAP_ROOT")) MapLoaded(null);
+            SpawnableData.GetData();
+        }
+
+        static bool hasCompletionEvent;
+        static string queuedFile, loadingBundle;
+
+        // Custom Maps reports the internal Unity bundle name here, which can differ
+        // from the archive filename (and is not a valid Thunderstore map key).
+        static void BeforeBundle(string name) {
+            loadingBundle = name;
+            if (string.IsNullOrEmpty(queuedFile)) HostLoadingMap(name);
+        }
+
+        static void MapLoaded(string name) {
+            if (!string.IsNullOrEmpty(loadingBundle) && !string.IsNullOrEmpty(name) &&
+                !string.Equals(loadingBundle, name, StringComparison.OrdinalIgnoreCase)) return;
+            string file = queuedFile;
+            queuedFile = loadingBundle = null;
+            if (!string.IsNullOrEmpty(file)) {
+                Entanglement.Sync.CustomMapSync.NoteLocalMap(file);
+                DownloadGate.MapSceneReady(file, name);
+            }
+        }
 
         public static void LoadMapBundle_Prefix(string path) => HostLoadingMap(path);
 
@@ -102,6 +131,8 @@ namespace Entanglement.Compat.CustomMaps {
             if (string.IsNullOrEmpty(mapPath))
                 return;
 
+            queuedFile = mapPath;
+            loadingBundle = null;
             // Always remember - hosting after a solo map load must still advertise to joiners.
             Entanglement.Sync.CustomMapSync.NoteLocalMap(mapPath);
 
@@ -121,6 +152,8 @@ namespace Entanglement.Compat.CustomMaps {
         // Cross your fingers and hope this works!
         public static void TryLoadMap(string path)
         {
+            queuedFile = Path.GetFileName(path);
+            loadingBundle = null;
             if (!isNewCustomMaps)
             {
                 queueMapInfo.Invoke(null, new object[1] {
@@ -129,7 +162,7 @@ namespace Entanglement.Compat.CustomMaps {
             }
             else
             {
-                if (path.EndsWith("cma"))
+                if (path.EndsWith(".cma", StringComparison.OrdinalIgnoreCase))
                     queueMapArchive.Invoke(null, new object[1] {
                         Path.Combine(customMapsPath, path),
                     });

@@ -9,6 +9,7 @@ using HarmonyLib;
 using MelonLoader;
 
 using Entanglement.Network;
+using Entanglement.Extensions;
 
 using UnityEngine.EventSystems;
 

@@ -15,7 +15,62 @@ namespace Entanglement.Objects
 
         // After ReturnFromUI, while the items fly back into their slots.
         const float ReturnHold = 1f;
-        const float MaxUiTime = 30f;
+        // Local presentation is independent of multiplayer ownership and registration.
+        sealed class UiPose {
+            public HandWeaponSlotReciever slot;
+            public Transform anchor;
+            public Rigidbody body;
+            public TransformSyncable sync;
+            public Vector3 position;
+            public Quaternion rotation;
+            public bool froze;
+
+            public void Pin() {
+                if (!body.isKinematic) {
+                    body.isKinematic = true;
+                    froze = true;
+                }
+                var p = anchor.TransformPoint(position);
+                var q = anchor.rotation * rotation;
+                body.position = p;
+                body.rotation = q;
+                body.transform.SetPositionAndRotation(p, q);
+            }
+        }
+        static readonly List<UiPose> poses = new List<UiPose>();
+
+        static void ReleasePose(int index, bool returning) {
+            var pose = poses[index];
+            poses.RemoveAt(index);
+            if (pose.sync) {
+                pose.sync.slotUiResend = returning;
+                pose.sync.slotUiUntil = Time.time + (returning ? ReturnHold : 0f);
+            }
+            if (pose.froze && pose.body && pose.body.isKinematic)
+                pose.body.isKinematic = false;
+        }
+
+        public static void PinAfterMove(HandWeaponSlotReciever slot) {
+            foreach (var pose in poses)
+                if (pose.slot == slot && pose.body && pose.anchor && slot && slot.m_WeaponHost &&
+                    slot.m_WeaponHost.rb == pose.body) pose.Pin();
+        }
+
+        static void UpdateInventory() {
+            for (int i = poses.Count - 1; i >= 0; --i) {
+                var pose = poses[i];
+                if (!pose.body || !pose.anchor || !pose.slot || !pose.slot.m_WeaponHost ||
+                    pose.slot.m_WeaponHost.rb != pose.body) {
+                    ReleasePose(i, false);
+                    continue;
+                }
+                pose.Pin();
+            }
+            for (int i = inUi.Count - 1; i >= 0; --i) {
+                if (!inUi[i]) inUi.RemoveAt(i);
+                else HiddenInUi(inUi[i]);
+            }
+        }
 
         static readonly List<TransformSyncable> inUi = new List<TransformSyncable>();
 
@@ -34,33 +89,33 @@ namespace Entanglement.Objects
             catch { return "#?"; }
         }
 
-        public static void OnSendToUI(HandWeaponSlotReciever slot) {
-            if (!SteamIntegration.hasLobby)
-                return;
-            TransformSyncable sync = SyncOf(slot);
-            if (!sync)
-                return;
-            if (!sync.inSlotUi)
-                EntangleLogger.Debug("[Holster] Inventory took out our " + Label(sync) + ": keeping its position to ourselves");
-            sync.inSlotUi = true;
-            sync.slotUiUntil = Time.time + MaxUiTime;
-            sync.slotUiResend = true;
-            if (!inUi.Contains(sync))
-                inUi.Add(sync);
+        public static void OnSendToUI(HandWeaponSlotReciever slot, Transform child = null) {
+            if (!slot || !slot.m_WeaponHost || !slot.m_WeaponHost.rb) return;
+            var body = slot.m_WeaponHost.rb;
+            foreach (var existing in poses)
+                if (existing.body == body) return;
+            var anchor = child ? child : slot.transform;
+            var sync = SteamIntegration.hasLobby ? SyncOf(slot) : null;
+            if (sync) {
+                Unpin(sync.objectId, "local inventory");
+                sync.inSlotUi = true;
+                sync.hasNetTarget = false;
+                sync.slotUiUntil = float.PositiveInfinity;
+                sync.slotUiResend = true;
+                if (!inUi.Contains(sync)) inUi.Add(sync);
+            }
+            var pose = new UiPose {
+                slot = slot, anchor = anchor, body = body, sync = sync,
+                position = anchor.InverseTransformPoint(body.transform.position),
+                rotation = Quaternion.Inverse(anchor.rotation) * body.transform.rotation
+            };
+            poses.Add(pose);
+            EntangleLogger.Debug("[Holster] Following " + body.name + " on " + anchor.name);
         }
 
         public static void OnReturnFromUI(HandWeaponSlotReciever slot) {
-            if (!SteamIntegration.hasLobby)
-                return;
-            TransformSyncable sync = SyncOf(slot);
-            if (!sync)
-                return;
-            EntangleLogger.Debug("[Holster] Inventory putting back our " + Label(sync) + ", slotted again in " + ReturnHold + " s");
-            sync.inSlotUi = true;
-            sync.slotUiUntil = Time.time + ReturnHold;
-            sync.slotUiResend = true;
-            if (!inUi.Contains(sync))
-                inUi.Add(sync);
+            for (int i = poses.Count - 1; i >= 0; --i)
+                if (poses[i].slot == slot) ReleasePose(i, true);
         }
 
         /// <summary>Owner: whether this item's position is kept to ourselves for now.</summary>
@@ -82,9 +137,11 @@ namespace Entanglement.Objects
         }
 
         public static void OnLocalGrab(GameObject grabbed) {
-            if (inUi.Count == 0 || !grabbed)
+            if (!grabbed)
                 return;
             Transform t = grabbed.transform;
+            for (int i = poses.Count - 1; i >= 0; --i)
+                if (poses[i].body && t.IsChildOf(poses[i].body.transform)) ReleasePose(i, false);
             for (int i = inUi.Count - 1; i >= 0; i--) {
                 TransformSyncable sync = inUi[i];
                 if (!sync) {
@@ -170,6 +227,10 @@ namespace Entanglement.Objects
         }
 
         public static void Clear() {
+            foreach (var item in inUi) {
+                if (item) item.inSlotUi = false;
+            }
+            while (poses.Count > 0) ReleasePose(poses.Count - 1, false);
             pins.Clear();
             inUi.Clear();
         }
@@ -194,6 +255,7 @@ namespace Entanglement.Objects
 
         /// <summary>Every frame, after the reps are posed: pinned items go where their holder is.</summary>
         public static void Tick() {
+            if (poses.Count > 0 || inUi.Count > 0) UpdateInventory();
             if (pins.Count == 0)
                 return;
             if (!SteamIntegration.hasLobby) {
@@ -224,7 +286,7 @@ namespace Entanglement.Objects
             TransformSyncable sync = pin.sync;
             if (!sync || !sync.isValid || !sync.rb)
                 return "gone";
-            if (sync.IsOwner())
+            if (sync.inSlotUi || sync.IsOwner())
                 return "it is ours now";
             if (!sync.gameObject.activeInHierarchy)
                 return null;

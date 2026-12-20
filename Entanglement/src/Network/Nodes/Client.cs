@@ -127,15 +127,19 @@ namespace Entanglement.Network {
             if (!ModDependency.TryValidateLobbyMods(SteamIntegration.lobby, out string missingMods)) {
                 int downloading = ModDependency.DownloadMissingFromThunderstore();
                 if (downloading > 0) {
-                    EntangleLogger.Error("Missing mods. Downloading " + downloading + " from Thunderstore: " + missingMods);
-                    EntangleNotif.MissingMods(missingMods + "\nThose are code mods, so they need a restart after Thunderstore finishes.");
-                    Entanglement.UI.GameNotify.Show("Getting " + missingMods + ". Restart when it is done, then rejoin.", 8f);
+                    EntangleLogger.Error("Missing mods. Offering " + downloading + " from Thunderstore: " + missingMods);
+                    EntangleNotif.MissingMods(missingMods + "\nReview code mods individually in Downloads.");
+                    Entanglement.UI.GameNotify.Show("Install and run trusted mods in Downloads to continue.", 8f);
                 }
                 else {
                     EntangleLogger.Error("Missing required mods to join this lobby: " + missingMods);
                     EntangleNotif.MissingMods(missingMods);
                 }
                 Entanglement.UI.GameRadial.ForceOpenDownloads();
+                if (downloading > 0) {
+                    ModDependency.OfferMissingContent();
+                    DownloadGate.BeginDeferredJoin(SteamIntegration.lobby, true);
+                }
                 SteamMatchmaking.LeaveLobby(SteamIntegration.lobby);
                 SteamIntegration.lobby = CSteamID.Nil;
                 return;
@@ -183,6 +187,7 @@ namespace Entanglement.Network {
 
         void LoadLobbySceneIfNeeded() {
             string mapFile = Entanglement.Sync.CustomMapSync.LobbyMapFile(SteamIntegration.lobby);
+            if (DownloadGate.Prepared(mapFile)) return;
             if (!string.IsNullOrEmpty(mapFile)) {
                 if (!Entanglement.Sync.CustomMapSync.HasLocalMap(mapFile))
                     Entanglement.Sync.CustomMapSync.RequestMapIfMissing(hostId, mapFile);

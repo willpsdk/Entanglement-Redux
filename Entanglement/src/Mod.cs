@@ -131,6 +131,8 @@ namespace Entanglement {
 
             Client.StartClient();
 
+            SafeTick("RuntimeMods.Init", Entanglement.Sync.RuntimeMods.Initialize);
+            Entanglement.Sync.CustomMapSync.Initialize();
             Entanglement.Sync.CustomItemSync.Initialize();
             Entanglement.Sync.PlayermodelSync.Initialize();
 
@@ -177,6 +179,7 @@ namespace Entanglement {
         }
 
         public override void OnUpdate() {
+            LocalRagdoll.Update();
             if (SteamIntegration.isInvalid) {
                 if (!hasUnpatched) {
                     HarmonyInstance.UnpatchSelf();
@@ -232,6 +235,7 @@ namespace Entanglement {
             SafeTick("UpdatePlayerReps.Frame", PlayerRepresentation.UpdatePlayerRepsPerFrame);
             SafeTick("FileTransfer", Entanglement.Sync.FileTransferManager.Tick);
             SafeTick("Thunderstore", Entanglement.Sync.Thunderstore.Tick);
+            SafeTick("RuntimeMods", Entanglement.Sync.RuntimeMods.Tick);
             SafeTick("DownloadGate", Entanglement.Network.DownloadGate.Tick);
             SafeTick("SlowMo", Entanglement.Network.SlowMoSync.Tick);
             SafeTick("Lethality", PlayerDeathManager.CheckLethality);
@@ -264,6 +268,7 @@ namespace Entanglement {
         public override void OnFixedUpdate() {
             if (SteamIntegration.isInvalid) return;
 
+            SafeTick("Ragdoll recovery", LocalRagdoll.Settle);
             Entanglement.Network.NetStats.MarkFixed();
 
             SafeTick("ModuleHandler.Fixed", ModuleHandler.FixedUpdate);
@@ -294,12 +299,14 @@ namespace Entanglement {
             SafeTick("SlowMo.Apply", Entanglement.Network.SlowMoSync.Apply);
             SafeTick("GunSlide", Entanglement.Patching.GunSlideSync.Tick);
 
+            LocalRagdoll.FollowHead();
             Entanglement.Network.NetStats.MarkLateEnd();
         }
 
         static int loadsWhileWaiting;
 
         public override void OnSceneWasInitialized(int buildIndex, string sceneName) {
+            LocalRagdoll.Stop();
             if (SteamIntegration.isInvalid) return;
 
             // Loading is over, give the frame budget back to rendering
@@ -409,6 +416,7 @@ namespace Entanglement {
         }
 
         public override void BONEWORKS_OnLoadingScreen() {
+            LocalRagdoll.Stop();
             if (SteamIntegration.isInvalid) return;
 
             Application.backgroundLoadingPriority = UnityEngine.ThreadPriority.High;
@@ -458,6 +466,7 @@ namespace Entanglement {
         }
 
         public override void OnApplicationQuit() {
+            LocalRagdoll.Stop();
             if (SteamIntegration.isInvalid) return;
 
             ModuleHandler.OnApplicationQuit();

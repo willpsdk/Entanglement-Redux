@@ -262,7 +262,7 @@ namespace Entanglement.Objects
         }
 
         public void ApplyRestState(SimplifiedTransform simplifiedTransform) {
-            if (SteamIntegration.currentUserId == staleOwner || IsPluggedIntoGun())
+            if (inSlotUi || SteamIntegration.currentUserId == staleOwner || IsPluggedIntoGun())
                 return;
 
             netPosition = simplifiedTransform.position;
@@ -575,6 +575,7 @@ namespace Entanglement.Objects
         public void Wake() => quietSteps = 0;
 
         void Step() {
+            if (inSlotUi && HolsterSync.HiddenInUi(this)) return;
             if (quietSteps > 0) {
                 if (isValid && IsOwner() == quietOwner && ownerQueue.Count == quietQueue && !isPuppetBone && !LiveAi) {
                     quietSteps--;
@@ -769,7 +770,7 @@ namespace Entanglement.Objects
         public void ApplyTransform(SimplifiedTransform simplifiedTransform) => ApplyTransform(simplifiedTransform, default(Vector3), default(Vector3));
 
         public void ApplyTransform(SimplifiedTransform simplifiedTransform, Vector3 velocity, Vector3 angularVelocity) {
-            if (SteamIntegration.currentUserId == staleOwner || IsPluggedIntoGun()) return;
+            if (inSlotUi || SteamIntegration.currentUserId == staleOwner || IsPluggedIntoGun()) return;
 
             if (Time.time - lastRestTime < 0.35f)
                 return;

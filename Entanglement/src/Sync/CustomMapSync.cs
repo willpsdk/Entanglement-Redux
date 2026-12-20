@@ -15,7 +15,7 @@ namespace Entanglement.Sync
         public const string LobbyMapFileKey = "map_file";
         public const string LobbyMapPackageKey = "map_ts";
 
-        static readonly HashSet<string> requestedFiles = new HashSet<string>();
+        static readonly HashSet<string> requestedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         static bool initialized;
         static string currentMapFile;
         static bool announcedWithMap;
@@ -191,6 +191,9 @@ namespace Entanglement.Sync
                 Node.activeNode.SendMessage(userId, NetworkChannel.Reliable, message.GetBytes());
         }
 
+        public static bool IsRequested(string file) => requestedFiles.Contains(file);
+        public static void ResetRequests() => requestedFiles.Clear();
+
         public static void ClearRequested(string mapFileName) {
             if (string.IsNullOrEmpty(mapFileName))
                 return;
@@ -204,7 +207,7 @@ namespace Entanglement.Sync
 
             if (string.IsNullOrEmpty(mapFileName)) return;
             mapFileName = Path.GetFileName(mapFileName);
-            DownloadGate.ExpectMap(mapFileName);
+            if (requestedFiles.Contains(mapFileName)) return;
 
             string fullPath = Path.Combine(CustomMapsPatch.customMapsPath, mapFileName);
             if (File.Exists(fullPath)) {
@@ -214,6 +217,7 @@ namespace Entanglement.Sync
                 return;
             }
 
+            DownloadGate.ExpectMap(mapFileName);
             if (!requestedFiles.Add(mapFileName))
                 return;
 
@@ -276,23 +280,28 @@ namespace Entanglement.Sync
             }
 
             requestedFiles.Remove(transfer.fileName);
-            SetPlaying(transfer.fileName);
             CustomMapsPatch.AddToMenu(transfer.fileName);
+            if (!DownloadGate.TakeExpectedMap(transfer.fileName)) return;
+            NoteLocalMap(transfer.fileName);
             EntangleLogger.Log("[CustomMapSync] Saved map " + transfer.fileName + ", loading it");
             Entanglement.Patching.ClientSceneGate.AllowNetworkLoad();
-            CustomMapsPatch.TryLoadMap(transfer.fileName);
+            try { CustomMapsPatch.TryLoadMap(transfer.fileName); }
+            catch { Entanglement.Patching.ClientSceneGate.Clear(); throw; }
         }
 
         static void OnThunderstoreReady(string fileName, string note) {
             requestedFiles.Remove(fileName);
-            SetPlaying(fileName);
             CustomMapsPatch.AddToMenu(fileName);
-            EntangleLogger.Log("[CustomMapSync] Loaded map from Thunderstore: " + fileName);
+            // DownloadGate mounts pre-join downloads before requesting the Steam lobby.
+            if (!DownloadGate.TakeExpectedMap(fileName)) return;
+            NoteLocalMap(fileName);
+            EntangleLogger.Log("[CustomMapSync] Opening map from Thunderstore: " + fileName);
             Entanglement.Patching.ClientSceneGate.AllowNetworkLoad();
             try {
                 CustomMapsPatch.TryLoadMap(fileName);
             }
             catch (Exception e) {
+                Entanglement.Patching.ClientSceneGate.Clear();
                 EntangleLogger.Warn("[CustomMapSync] Saved " + fileName + " but it did not load: " + e.Message);
                 Entanglement.UI.GameNotify.Show("Saved " + fileName + " but it would not load. " + e.Message, 8f);
             }

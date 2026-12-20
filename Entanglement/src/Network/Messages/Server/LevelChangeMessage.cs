@@ -20,12 +20,17 @@ namespace Entanglement.Network {
         }
 
         public override void HandleMessage(NetworkMessage message, long sender) {
-            if (message.messageData.Length <= 0)
+            if (message.messageData.Length < 2)
                 throw new IndexOutOfRangeException();
 
             byte index = message.messageData[0];
 
             bool reload = Convert.ToBoolean(message.messageData[1]);
+
+            // Older hosts send a generic scene on join even for custom maps.
+            if (!reload && SteamIntegration.hasLobby && !Node.isServer &&
+                !string.IsNullOrEmpty(Entanglement.Sync.CustomMapSync.LobbyMapFile(SteamIntegration.lobby)))
+                return;
 
             if (index == Client.instance.currentScene && !reload) {
                 // Already in this scene, so no load fires; still send the ready handshake

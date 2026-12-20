@@ -37,6 +37,9 @@ namespace Entanglement.Sync
         static long total;
 
         struct Done {
+            public ThunderstorePackage package;
+            public Dictionary<string,string> files;
+            public bool run;
             public FileTransferCategory category;
             public string fileName;
             public string note;
@@ -132,7 +135,16 @@ namespace Entanglement.Sync
 
             for (int i = 0; i < ready.Length; i++) {
                 if (ready[i].installMod) {
-                    GameNotify.Show(ready[i].label + " is a code mod, so restart Boneworks to load it.", 8f);
+                    var done = ready[i];
+                    RuntimeMods.Installed(done.package, done.files);
+                    if (done.run && done.files.Count == 1 && ThunderstoreIndex.IsCodeMod(done.package)) {
+                        foreach (var path in done.files.Keys) RuntimeMods.Request(path);
+                    } else if (done.files.Count > 0 && ThunderstoreIndex.IsCodeMod(done.package)) {
+                        GameNotify.Show(done.label + " installed. Choose Run in Downloads.", 8f);
+                        GameRadial.ForceOpenDownloads();
+                    } else {
+                        GameNotify.Show(done.label + " installed. Restart to load it.", 7f);
+                    }
                     continue;
                 }
                 if (!ready[i].apply)
@@ -156,7 +168,7 @@ namespace Entanglement.Sync
         }
 
         public static void QueueMod(ThunderstorePackage package) {
-            Queue(package, FileTransferCategory.Custom1, "", "", true);
+            OfferPackage(0, package, FileTransferCategory.Custom1, "", "", true);
         }
 
         public static void QueueLatestMod(string author, string name) {
@@ -297,6 +309,8 @@ namespace Entanglement.Sync
                 return;
             }
 
+            if (!string.IsNullOrEmpty(fileName) && fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                installMod = true;
             bool matchedWithoutVersion;
             if (HasInstalledVersion(package.author, package.name, package.version, out matchedWithoutVersion) && !installMod) {
                 bool contentMissing = false;
@@ -331,6 +345,7 @@ namespace Entanglement.Sync
                     }
                 }
                 string label = string.IsNullOrEmpty(package.displayName) ? package.name : package.displayName;
+                if (installMod) label = "Code: " + package.author + "/" + package.name + " " + package.version;
                 pendingOffers.Add(new PendingOffer {
                     key = key,
                     sender = sender,
@@ -349,7 +364,7 @@ namespace Entanglement.Sync
             catch { }
         }
 
-        public static void AcceptPending(string key) {
+        public static void AcceptPending(string key, bool run = false) {
             PendingOffer offer = default(PendingOffer);
             bool found = false;
             lock (gate) {
@@ -365,7 +380,7 @@ namespace Entanglement.Sync
             if (!found)
                 return;
             bool installMod = offer.key.EndsWith("/mod");
-            Queue(offer.package, offer.category, offer.fileName, offer.note, installMod, true);
+            Queue(offer.package, offer.category, offer.fileName, offer.note, installMod && string.IsNullOrEmpty(offer.fileName), true, run && installMod && ThunderstoreIndex.IsCodeMod(offer.package));
         }
 
         public static void DeclinePending(string key) {
@@ -400,12 +415,11 @@ namespace Entanglement.Sync
         public static void AcceptAllPending() {
             PendingOffer[] copy;
             lock (gate) {
-                copy = pendingOffers.ToArray();
-                pendingOffers.Clear();
+                copy = pendingOffers.FindAll(o => !o.key.EndsWith("/mod")).ToArray();
+                pendingOffers.RemoveAll(o => !o.key.EndsWith("/mod"));
             }
             for (int i = 0; i < copy.Length; i++) {
-                bool installMod = copy[i].key.EndsWith("/mod");
-                Queue(copy[i].package, copy[i].category, copy[i].fileName, copy[i].note, installMod, true);
+                Queue(copy[i].package, copy[i].category, copy[i].fileName, copy[i].note, false, true);
             }
         }
 
@@ -567,7 +581,7 @@ namespace Entanglement.Sync
             Queue(package, category, fileName, "", false, false);
         }
 
-        static void Queue(ThunderstorePackage package, FileTransferCategory category, string fileName, string note, bool installMod, bool apply = true) {
+        static void Queue(ThunderstorePackage package, FileTransferCategory category, string fileName, string note, bool installMod, bool apply = true, bool run = false) {
             if (!IsToken(package.author) || !IsToken(package.name))
                 return;
             if (!IsToken(package.version))
@@ -581,14 +595,14 @@ namespace Entanglement.Sync
                 activeName = string.IsNullOrEmpty(package.name) ? fileName : package.name;
             }
 
-            Thread thread = new Thread(() => Run(package, category, fileName, note, installMod, apply, key)) {
+            Thread thread = new Thread(() => Run(package, category, fileName, note, installMod, apply, key, run)) {
                 IsBackground = true,
                 Name = "EntanglementThunderstore"
             };
             thread.Start();
         }
 
-        static void Run(ThunderstorePackage package, FileTransferCategory category, string fileName, string note, bool installMod, bool apply, string key) {
+        static void Run(ThunderstorePackage package, FileTransferCategory category, string fileName, string note, bool installMod, bool apply, string key, bool run) {
             string label = package.name + " " + package.version;
 
             try {
@@ -600,8 +614,15 @@ namespace Entanglement.Sync
                 }
                 SetNotice("Pulling " + label + " off Thunderstore.");
 
-                string url = LookupDownloadUrl(package);
+                var files = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+                bool code = installMod || (fileName ?? "").EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
+                string url = (code || category == FileTransferCategory.CustomMap) && package.version != "latest"
+                    ? "https://thunderstore.io/package/download/" + package.author + "/" + package.name + "/" + package.version + "/"
+                    : LookupDownloadUrl(package);
                 if (string.IsNullOrEmpty(url)) {
+                    if ((installMod || (fileName ?? "").EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                        && package.version != "latest")
+                        throw new InvalidOperationException("Requested code mod version unavailable");
                     string latest = LookupLatestVersion(package.author, package.name);
                     if (!IsToken(latest))
                         throw new InvalidOperationException("Thunderstore has no download for that version");
@@ -623,11 +644,10 @@ namespace Entanglement.Sync
 
                 string folder = Path.Combine(MelonUtils.UserDataDirectory, "Entanglement", "Thunderstore");
                 Directory.CreateDirectory(folder);
-                string zipPath = Path.Combine(folder, package.name + "-" + package.version + ".zip");
+                string zipPath = Path.Combine(folder, package.author + "-" + package.name + "-" + package.version + "-" + Guid.NewGuid().ToString("N") + ".zip");
                 Download(url, zipPath);
-
                 if (installMod)
-                    ExtractMod(zipPath);
+                    ExtractMod(zipPath, files);
                 else if (string.IsNullOrEmpty(fileName)) {
                     if (category == FileTransferCategory.CustomMap)
                         fileName = ExtractMapFile(zipPath);
@@ -636,7 +656,7 @@ namespace Entanglement.Sync
                     else
                         fileName = ExtractFirstContentFile(zipPath, category);
                 }
-                else if (ExtractNamed(zipPath, fileName, category))
+                else if (ExtractNamed(zipPath, fileName, category, files))
                     installMod = true;
                 if (!installMod && !string.IsNullOrEmpty(fileName))
                     RememberFile(fileName, package);
@@ -645,6 +665,7 @@ namespace Entanglement.Sync
 
                 lock (gate) {
                     finished.Add(new Done {
+                        files = files, package = package, run = run,
                         category = category,
                         fileName = fileName,
                         note = note,
@@ -808,11 +829,11 @@ namespace Entanglement.Sync
             }
         }
 
-        static bool ExtractNamed(string zipPath, string fileName, FileTransferCategory category) {
+        static bool ExtractNamed(string zipPath, string fileName, FileTransferCategory category, Dictionary<string,string> files) {
             if (!IsFileName(fileName))
                 throw new InvalidOperationException("refusing that file name");
             if (fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) {
-                ExtractDll(zipPath, fileName);
+                ExtractDll(zipPath, fileName, files);
                 return true;
             }
             if (IsDangerous(fileName))
@@ -835,7 +856,13 @@ namespace Entanglement.Sync
                 }
                 if (match == null)
                     throw new InvalidOperationException("package does not contain " + fileName);
-                match.ExtractToFile(dest, true);
+                if (category == FileTransferCategory.CustomMap) {
+                    string staging = dest + "." + Guid.NewGuid().ToString("N") + ".part";
+                    try {
+                        match.ExtractToFile(staging, false);
+                        if (!File.Exists(dest)) File.Move(staging, dest);
+                    } finally { if (File.Exists(staging)) File.Delete(staging); }
+                } else match.ExtractToFile(dest, true);
             }
             return false;
         }
@@ -909,8 +936,28 @@ namespace Entanglement.Sync
             throw new InvalidOperationException("package has no map file");
         }
 
-        static void ExtractDll(string zipPath, string fileName) {
-            string mods = Path.Combine(Directory.GetParent(MelonUtils.UserDataDirectory).FullName, "Mods");
+        static void InstallDll(ZipArchiveEntry entry, string dest, Dictionary<string,string> files) {
+            string hash;
+            using (var source = entry.Open()) hash = RuntimeMods.Hash(source);
+            if (File.Exists(dest)) {
+                using (var existing = File.OpenRead(dest))
+                    if (RuntimeMods.Hash(existing) != hash)
+                        throw new IOException(Path.GetFileName(dest) + " is already installed with different contents");
+                return;
+            }
+            entry.ExtractToFile(dest, false);
+            try {
+                using (var assembly = Mono.Cecil.AssemblyDefinition.ReadAssembly(dest))
+                    foreach (var attr in assembly.CustomAttributes)
+                        if (attr.AttributeType.FullName == typeof(MelonInfoAttribute).FullName) {
+                            files.Add(dest, hash);
+                            break;
+                        }
+            } catch (BadImageFormatException) { /* native dependency */ }
+        }
+
+        static void ExtractDll(string zipPath, string fileName, Dictionary<string,string> files) {
+            string mods = MelonHandler.ModsDirectory;
             Directory.CreateDirectory(mods);
             using (ZipArchive zip = ZipFile.OpenRead(zipPath)) {
                 foreach (ZipArchiveEntry entry in zip.Entries) {
@@ -918,15 +965,15 @@ namespace Entanglement.Sync
                         continue;
                     if (!SafeEntry(entry.FullName))
                         continue;
-                    entry.ExtractToFile(Path.Combine(mods, entry.Name), true);
+                    InstallDll(entry, Path.Combine(mods, entry.Name), files);
                     return;
                 }
             }
             throw new InvalidOperationException("package does not contain " + fileName);
         }
 
-        static void ExtractMod(string zipPath) {
-            string mods = Path.Combine(Directory.GetParent(MelonUtils.UserDataDirectory).FullName, "Mods");
+        static void ExtractMod(string zipPath, Dictionary<string,string> files) {
+            string mods = MelonHandler.ModsDirectory;
             Directory.CreateDirectory(mods);
 
             using (ZipArchive zip = ZipFile.OpenRead(zipPath)) {
@@ -943,8 +990,12 @@ namespace Entanglement.Sync
                         && !entry.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
                         continue;
 
+                    if (!IsFileName(entry.Name) || entry.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                        throw new InvalidOperationException("Invalid package filename");
                     string dest = Path.Combine(mods, entry.Name);
-                    entry.ExtractToFile(dest, true);
+                    if (entry.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                        InstallDll(entry, dest, files);
+                    else if (!File.Exists(dest)) entry.ExtractToFile(dest, false);
                 }
             }
         }
@@ -1002,7 +1053,7 @@ namespace Entanglement.Sync
                 return false;
             if (value.IndexOf('/') >= 0 || value.IndexOf('\\') >= 0 || value.IndexOf("..", StringComparison.Ordinal) >= 0)
                 return false;
-            return value == Path.GetFileName(value);
+            return value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && value == Path.GetFileName(value);
         }
 
         public static bool TryMatchFile(string filePath, out ThunderstorePackage package) {

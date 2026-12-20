@@ -47,6 +47,14 @@
       <HintPath>..\..\..\..\..\..\..\Program Files (x86)\Steam\steamapps\common\BONEWORKS\BONEWORKS\MelonLoader\Managed\Il2Cppmscorlib.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="Il2CppSystem.Core">
+      <HintPath>..\..\..\..\..\..\..\Program Files (x86)\Steam\steamapps\common\BONEWORKS\BONEWORKS\MelonLoader\Managed\Il2CppSystem.Core.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Mono.Cecil">
+      <HintPath>..\..\..\..\..\..\..\Program Files (x86)\Steam\steamapps\common\BONEWORKS\BONEWORKS\MelonLoader\Mono.Cecil.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <Reference Include="MelonLoader">
       <HintPath>..\..\..\..\..\..\..\Program Files (x86)\Steam\steamapps\common\BONEWORKS\BONEWORKS\MelonLoader\MelonLoader.dll</HintPath>
       <Private>False</Private>
@@ -537,6 +545,7 @@
     <Compile Include="src\Objects\BreakPieces.cs" />
     <Compile Include="src\Objects\HeldGripGuard.cs" />
     <Compile Include="src\Objects\LocalBodyContact.cs" />
+    <Compile Include="src\Objects\LocalRagdoll.cs" />
     <Compile Include="src\Objects\RemoteZonePresence.cs" />
     <Compile Include="src\Patching\Patches\BossClawPatches.cs" />
     <Compile Include="src\Patching\PatchGuard.cs" />
@@ -549,6 +558,7 @@
     <Compile Include="src\Patching\Patches\ManipulatorPatches.cs" />
     <Compile Include="src\Patching\Patches\GunRackPatches.cs" />
     <Compile Include="src\Patching\Patches\GunSlidePatches.cs" />
+    <Compile Include="src\Sync\RuntimeMods.cs" />
     <Compile Include="src\Sync\Thunderstore.cs" />
     <Compile Include="src\Sync\ThunderstoreIndex.cs" />
     <Compile Include="src\UI\GameNotify.cs" />

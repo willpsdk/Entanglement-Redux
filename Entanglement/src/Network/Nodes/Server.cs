@@ -128,6 +128,7 @@ namespace Entanglement.Network
             SteamMatchmaking.SetLobbyData(SteamIntegration.lobby, "build", EntanglementVersion.BuildTag);
             SteamMatchmaking.SetLobbyData(SteamIntegration.lobby, "host_name", SteamIntegration.currentUserName);
             SteamMatchmaking.SetLobbyJoinable(SteamIntegration.lobby, !isLocked);
+            Entanglement.Sync.CustomMapSync.PublishLobbyMap();
             ModDependency.PublishHostRequirements();
 
             RegisterLobbyCallbacks();
@@ -144,6 +145,7 @@ namespace Entanglement.Network
         }
 
         public override void Tick() {
+            if (Entanglement.Sync.CustomMapSync.HasCurrentMap) EntanglementMod.sceneChange = null;
             if (EntanglementMod.sceneChange != null) {
                 EntangleLogger.Log($"Notifying clients of scene change to {EntanglementMod.sceneChange}...");
 
@@ -222,10 +224,14 @@ namespace Entanglement.Network
         }
 
         public override void UserConnectedEvent(long userId) {
-            // currentSceneIndex shouldn't ever be larger than 255 so a byte is fine
-            LevelChangeMessageData levelChangeData = new LevelChangeMessageData() { sceneIndex = (byte)StressLevelZero.Utilities.BoneworksSceneManager.currentSceneIndex };
-            NetworkMessage message = NetworkMessage.CreateMessage(BuiltInMessageType.LevelChange, levelChangeData);
-            SendMessage(userId, NetworkChannel.Reliable, message.GetBytes());
+            // A custom map's scene index only identifies the empty shell.
+            if (Entanglement.Sync.CustomMapSync.HasCurrentMap) {
+                Entanglement.Sync.CustomMapSync.SendCurrentTo(userId);
+            } else {
+                LevelChangeMessageData levelChangeData = new LevelChangeMessageData() { sceneIndex = (byte)StressLevelZero.Utilities.BoneworksSceneManager.currentSceneIndex };
+                NetworkMessage message = NetworkMessage.CreateMessage(BuiltInMessageType.LevelChange, levelChangeData);
+                SendMessage(userId, NetworkChannel.Reliable, message.GetBytes());
+            }
 
             SteamIntegration.UpdateActivity();
 

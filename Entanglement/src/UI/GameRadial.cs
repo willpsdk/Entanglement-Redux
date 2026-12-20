@@ -38,6 +38,10 @@ namespace Entanglement.UI
 
         static PageView pageView;
         static Page pending;
+        static bool showingHub;
+        public static void RefreshRagdoll() {
+            if (showingHub && pageView != null) ShowHub();
+        }
         static bool animateNext = true;
         static float nextClick;
 
@@ -66,6 +70,7 @@ namespace Entanglement.UI
 
         public static void OnSceneWasInitialized() {
             pageView = null;
+            showingHub = false;
             pending = null;
         }
 
@@ -115,6 +120,7 @@ namespace Entanglement.UI
         }
 
         static void Show(Page page, bool animate = true) {
+            showingHub = false;
             pending = page;
             animateNext = animate;
         }
@@ -158,13 +164,17 @@ namespace Entanglement.UI
                 new Entry("Server Browser", ShowServers),
                 new Entry("Players", ShowPlayers),
                 new Entry("Downloads", ShowDownloads),
-                new Entry("Voice", ShowVoice),
+                new Entry("Settings", ShowSettings),
                 new Entry(VoiceManager.micEnabled ? "Mic On" : "Mic Off", () => {
                     VoiceManager.micEnabled = !VoiceManager.micEnabled;
                     ShowHub();
                 }),
-                new Entry("Settings", ShowSettings)
+                new Entry(LocalRagdoll.Active ? "Get Up" : "Ragdoll", () => {
+                    LocalRagdoll.Toggle();
+                    ShowHub();
+                })
             ));
+            showingHub = true;
         }
 
         static void ShowLobby() {
@@ -502,9 +512,10 @@ namespace Entanglement.UI
 
         /// <summary>The circle menu has just opened.</summary>
         public static void OnMenuOpened() {
+            showingHub = false;
             if (!downloadsWanted)
                 return;
-            if (!FileTransferManager.HasPendingConsent && !Thunderstore.HasPending) {
+            if (!FileTransferManager.HasPendingConsent && !Thunderstore.HasPending && !System.Linq.Enumerable.Any(RuntimeMods.Candidates())) {
                 downloadsWanted = false;
                 return;
             }
@@ -525,8 +536,15 @@ namespace Entanglement.UI
             var pending = FileTransferManager.GetPendingConsentTransfers();
             var store = Thunderstore.GetPending();
             var entries = new List<Entry>();
-            if (pending.Count > 0 || store.Count > 0) {
-                entries.Add(new Entry("Accept All", () => {
+            foreach (string path in RuntimeMods.Candidates()) {
+                string file = System.IO.Path.GetFileName(path);
+                entries.Add(new Entry("Run " + file, () => {
+                    GameNotify.Show(RuntimeMods.Label(path) + " will run " + file + " on your PC. Only run mods you trust.", 9f);
+                    Show(PageBack(ShowDownloads, new Entry("Run now", () => { RuntimeMods.Request(path); ShowHub(); })), false);
+                }));
+            }
+            if (pending.Count > 0 || store.Exists(o => !o.key.EndsWith("/mod"))) {
+                entries.Add(new Entry("Accept content", () => {
                     FileTransferManager.AcceptAllPending();
                     Thunderstore.AcceptAllPending();
                     GameNotify.Show("Accepted pending downloads.", 3f);
@@ -538,7 +556,7 @@ namespace Entanglement.UI
                 Thunderstore.PendingOffer offer = store[s];
                 string key = offer.key;
                 string label = offer.label;
-                entries.Add(new Entry(label, () => ShowStoreDownload(key, label)));
+                entries.Add(new Entry(label, () => ShowStoreDownload(key, label, offer.package)));
             }
 
             for (int i = 0; i < pending.Count; i++) {
@@ -550,10 +568,13 @@ namespace Entanglement.UI
             ShowWheelPage(entries, downloadPage, page => { downloadPage = page; ShowDownloadPage(); }, ShowHub, "No downloads");
         }
 
-        static void ShowStoreDownload(string key, string label) {
+        static void ShowStoreDownload(string key, string label, ThunderstorePackage package) {
+            bool run = key.EndsWith("/mod") && ThunderstoreIndex.IsCodeMod(package);
+            if (key.EndsWith("/mod")) GameNotify.Show(package.author + "/" + package.name + " " + package.version +
+                (run ? " will install and run code now. Only install trusted mods." : " installs code that runs at startup. Only install trusted mods."), 10f);
             Show(PageBack(ShowDownloads,
-                new Entry("Accept Thunderstore", () => {
-                    Thunderstore.AcceptPending(key);
+                new Entry(run ? "Install & Run" : key.EndsWith("/mod") ? "Install code mod" : "Accept Thunderstore", () => {
+                    Thunderstore.AcceptPending(key, run);
                     GameNotify.Show("Accepted " + label, 3f);
                     ShowDownloads();
                 }),
@@ -620,7 +641,8 @@ namespace Entanglement.UI
                 new Entry("Banned", () => { bannedPage = 0; ShowBanned(); }),
                 new Entry("Net " + NetStats.downKBps.ToString("F0") + "KB/s down, "
                     + NetStats.upKBps.ToString("F0") + "KB/s up", ShowSettings, true),
-                new Entry("Debug", ShowDebug)
+                new Entry("Debug", ShowDebug),
+                new Entry("Voice", ShowVoice)
             ), false);
         }
 
@@ -657,18 +679,11 @@ namespace Entanglement.UI
                         PlayerRepresentation.StartRepresentationTest();
                     ShowDebug();
                 }),
-                new Entry(PlayerRepresentation.debugFrozen ? "Dummy Frozen" : "Freeze Dummy", () => {
-                    if (!PlayerRepresentation.RepresentationTestActive) {
-                        GameNotify.Show("Turn on the Representation Test first.", 3f);
-                        return;
-                    }
-                    PlayerRepresentation.debugFrozen = !PlayerRepresentation.debugFrozen;
-                    ShowDebug();
+                new Entry("Map Join Test", () => {
+                    DownloadGate.TestMapJoin();
+                    var menu = PopUpMenuView.instance;
+                    if (menu != null) menu.Deactivate();
                 }),
-                new Entry("NPCs At Dummy", () => {
-                    GameNotify.Show(SoloDebug.SendNpcs(), 3f);
-                }),
-                new Entry("Sync Tests", ShowSyncTests),
                 new Entry("Install Custom Content Dependencies", () => {
                     Thunderstore.InstallCustomContentDependencies();
                     PopUpMenuView menu = PopUpMenuView.instance;
@@ -678,28 +693,8 @@ namespace Entanglement.UI
             ), false);
         }
 
-        // Checks that need no second player (SoloDebug). Each says what it measured.
-        static void ShowSyncTests() {
-            Show(PageBack(ShowDebug,
-                new Entry("Follow Test", () => GameNotify.Show(SoloDebug.StartFollowTest(), 4f)),
-                new Entry("NPC Follow Test", () => GameNotify.Show(SoloDebug.StartNpcFollowTest(), 4f)),
-                new Entry("Freeze Test", () => GameNotify.Show(SoloDebug.StartFreezeTest(), 4f)),
-                new Entry("Hit Check", () => GameNotify.Show(SoloDebug.HitCheck(), 5f)),
-                new Entry("Turrets And Claw", () => GameNotify.Show(SoloDebug.TurretAndClaw(), 6f)),
-                new Entry("Thunderstore Check", () => GameNotify.Show(SoloDebug.ThunderstoreCheck(), 6f)),
-                new Entry("More Tests", ShowMoreTests)
-            ), false);
-        }
-
-        static void ShowMoreTests() {
-            Show(PageBack(ShowSyncTests,
-                new Entry("Fizzle Nearest Corpse", () => GameNotify.Show(SoloDebug.FizzleNearest(), 3f)),
-                new Entry("Restart Nearest NPC", () => GameNotify.Show(SoloDebug.RestartNearestNpc(), 3f))
-            ), false);
-        }
-
         static void ShowVoice() {
-            Show(PageBack(ShowHub,
+            Show(PageBack(ShowSettings,
                 new Entry(VoiceManager.micEnabled ? "Mic On" : "Mic Off", () => {
                     VoiceManager.micEnabled = !VoiceManager.micEnabled;
                     ShowVoice();

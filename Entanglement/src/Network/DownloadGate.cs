@@ -12,6 +12,103 @@ namespace Entanglement.Network
     public static class DownloadGate
     {
         static bool joining;
+        const string TestFile = "GreenScreen.cma";
+        static bool testing, mounting, mounted;
+        static string prepared;
+        static float preparedUntil;
+        static CSteamID preparedLobby;
+
+        public static void TestMapJoin() {
+            if (SteamIntegration.hasLobby || pendingLobby != CSteamID.Nil || testing || SceneLoader.loading ||
+                Thunderstore.IsBusy || Thunderstore.HasPending || FileTransferManager.HasActiveDownloads) {
+                GameNotify.Show("Start the map test solo, after downloads finish.", 5f);
+                return;
+            }
+            if (!Compat.CustomMaps.CustomMapsPatch.isNewCustomMaps) {
+                GameNotify.Show("The map test requires Custom Maps 2.x.", 6f);
+                return;
+            }
+            testing = true;
+            StartMapDownload(TestFile, new ThunderstorePackage {
+                author = "TrevTV", name = "GreenScreen", version = "1.0.0", displayName = "GreenScreen"
+            });
+        }
+
+        static void StartMapDownload(string file, ThunderstorePackage package) {
+            waitingPackages = mounting = mounted = sawDownload = false;
+            pendingFile = file;
+            deferTime = Time.unscaledTime;
+            nextForceOpen = 0;
+            if (CustomMapSync.HasLocalMap(file)) return;
+            Thunderstore.OfferPackage(0, package, FileTransferCategory.CustomMap, file, "", false);
+            GameNotify.Show("Accept " + file + " in Downloads to continue.", 7f);
+            GameRadial.ForceOpenDownloads();
+        }
+
+        static int loadedFrame;
+
+        public static void MapSceneReady(string file, string bundle) {
+            if (!mounting || !string.Equals(file, pendingFile, StringComparison.OrdinalIgnoreCase)) return;
+            mounted = true;
+            loadedFrame = Time.frameCount;
+            EntangleLogger.Log("[MapJoin] Custom Maps completed " + file + " (bundle " + bundle + ")");
+        }
+
+        public static bool Prepared(string file) {
+            return !string.IsNullOrEmpty(prepared) && preparedLobby == SteamIntegration.lobby &&
+                Time.unscaledTime < preparedUntil && string.Equals(prepared, file, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(CustomMapSync.CurrentMapFile, file, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool AcknowledgePrepared(string file) {
+            if (!Prepared(file)) return false;
+            prepared = null;
+            var ready = NetworkMessage.CreateMessage(BuiltInMessageType.ClientReady, new EmptyMessageData());
+            if (ready != null) Node.activeNode?.BroadcastMessage(NetworkChannel.Reliable, ready.GetBytes());
+            return true;
+        }
+
+        static void MountBeforeJoin() {
+            if (mounting) {
+                if (Time.unscaledTime - deferTime > offerWaitSeconds)
+                    CancelDeferredJoin("Map mount timed out. Join stopped.");
+                else if (mounted && Time.frameCount > loadedFrame) CompleteMapJoin();
+                return;
+            }
+            if (!Compat.CustomMaps.CustomMapsPatch.isNewCustomMaps) { CompleteMapJoin(); return; }
+            mounting = true;
+            deferTime = Time.unscaledTime;
+            EntangleLogger.Log("[MapJoin] Mounting " + pendingFile + " before joining");
+            try { Compat.CustomMaps.CustomMapsPatch.TryLoadMap(pendingFile); }
+            catch (Exception e) {
+                EntangleLogger.Warn("[MapJoin] " + e);
+                CancelDeferredJoin("Map could not be mounted. Join stopped.");
+            }
+        }
+
+        static void CompleteMapJoin() {
+            var lobby = pendingLobby;
+            var file = pendingFile;
+            bool test = testing, ready = mounted;
+            CancelDeferredJoin(null);
+            if (test) {
+                EntangleLogger.Log("[MapJoin] Test passed: " + file + " loaded, simulated join ready");
+                GameNotify.Show("Map test passed. GreenScreen loaded. No Steam lobby joined.", 7f);
+                return;
+            }
+            if (!string.Equals(file, CustomMapSync.LobbyMapFile(lobby), StringComparison.OrdinalIgnoreCase)) {
+                Client.instance?.JoinLobby(lobby);
+                return;
+            }
+            if (ready) {
+                preparedLobby = lobby;
+                prepared = file;
+                preparedUntil = Time.unscaledTime + 30f;
+            }
+            EntangleLogger.Log("[MapJoin] Requesting Steam join after mounting " + file);
+            Client.instance?.BeginSteamJoin(lobby);
+        }
+
         static float joinTime;
 
         static CSteamID pendingLobby;
@@ -41,6 +138,9 @@ namespace Entanglement.Network
 
         public static void Reset()
         {
+            testing = mounting = mounted = false;
+            prepared = null;
+            CustomMapSync.ResetRequests();
             joining = false;
             heldScene = -1;
             expectedFile = null;
@@ -64,6 +164,7 @@ namespace Entanglement.Network
         {
             if (pendingLobby == CSteamID.Nil && !waitingPackages && string.IsNullOrEmpty(pendingFile))
                 return;
+            testing = mounting = mounted = false;
             pendingLobby = CSteamID.Nil;
             pendingFile = null;
             waitingPackages = false;
@@ -74,7 +175,7 @@ namespace Entanglement.Network
         // Decline only aborts join when the offer was actually gating the deferred join.
         public static void CancelDeferredJoinIfRequired(string fileName, bool isMapOffer)
         {
-            if (pendingLobby == CSteamID.Nil)
+            if (!testing && pendingLobby == CSteamID.Nil)
                 return;
 
             if (waitingPackages) {
@@ -91,6 +192,12 @@ namespace Entanglement.Network
 
         public static bool TryDeferJoin(CSteamID lobbyId)
         {
+            if (testing || mounting) return true;
+            prepared = null;
+            if (RuntimeMods.RestartRequired) {
+                GameNotify.Show("A mod failed during startup. Restart BONEWORKS before joining.", 8f);
+                return true;
+            }
             if (lobbyId == CSteamID.Nil)
                 return false;
             if (pendingLobby == lobbyId && (waitingPackages || !string.IsNullOrEmpty(pendingFile)))
@@ -100,8 +207,13 @@ namespace Entanglement.Network
                 return true;
 
             string fileName = CustomMapSync.LobbyMapFile(lobbyId);
-            if (string.IsNullOrEmpty(fileName) || CustomMapSync.HasLocalMap(fileName))
-                return false;
+            if (string.IsNullOrEmpty(fileName)) return false;
+            if (CustomMapSync.HasLocalMap(fileName)) {
+                if (!Compat.CustomMaps.CustomMapsPatch.isNewCustomMaps) return false;
+                pendingLobby = lobbyId;
+                StartMapDownload(fileName, default(ThunderstorePackage));
+                return true;
+            }
 
             string packed = SteamMatchmaking.GetLobbyData(lobbyId, CustomMapSync.LobbyMapPackageKey);
             ThunderstorePackage package;
@@ -111,14 +223,7 @@ namespace Entanglement.Network
             }
 
             pendingLobby = lobbyId;
-            pendingFile = fileName;
-            waitingPackages = false;
-            sawDownload = false;
-            deferTime = Time.unscaledTime;
-            nextForceOpen = 0f;
-            Thunderstore.OfferPackage(0, package, FileTransferCategory.CustomMap, fileName, "", false);
-            GameNotify.Show("You need " + fileName + " before you can join.", 8f);
-            GameRadial.ForceOpenDownloads();
+            StartMapDownload(fileName, package);
             return true;
         }
 
@@ -135,9 +240,9 @@ namespace Entanglement.Network
 
             GameRadial.ForceOpenDownloads();
 
-            // Code mods need a restart - do not auto-join after accept.
             if (code > 0) {
-                GameNotify.Show("You are missing code mods. Accept them, restart Boneworks, then try again.", 8f);
+                BeginDeferredJoin(lobbyId, true);
+                GameNotify.Show("Review code mods individually in Downloads. Install and run trusted mods to continue.", 9f);
                 return true;
             }
 
@@ -155,8 +260,11 @@ namespace Entanglement.Network
         static bool TryStartMapDefer(CSteamID lobbyId)
         {
             string fileName = CustomMapSync.LobbyMapFile(lobbyId);
-            if (string.IsNullOrEmpty(fileName) || CustomMapSync.HasLocalMap(fileName))
-                return false;
+            if (string.IsNullOrEmpty(fileName)) return false;
+            if (CustomMapSync.HasLocalMap(fileName)) {
+                StartMapDownload(fileName, default(ThunderstorePackage));
+                return true;
+            }
 
             string packed = SteamMatchmaking.GetLobbyData(lobbyId, CustomMapSync.LobbyMapPackageKey);
             ThunderstorePackage package;
@@ -165,14 +273,7 @@ namespace Entanglement.Network
                 return true;
             }
 
-            waitingPackages = false;
-            pendingFile = fileName;
-            sawDownload = false;
-            deferTime = Time.unscaledTime;
-            nextForceOpen = 0f;
-            Thunderstore.OfferPackage(0, package, FileTransferCategory.CustomMap, fileName, "", false);
-            GameNotify.Show("You need " + fileName + " before you can join.", 8f);
-            GameRadial.ForceOpenDownloads();
+            StartMapDownload(fileName, package);
             return true;
         }
 
@@ -237,7 +338,7 @@ namespace Entanglement.Network
 
         static void ContinueDeferredJoin()
         {
-            if (pendingLobby == CSteamID.Nil)
+            if (!testing && pendingLobby == CSteamID.Nil)
                 return;
             if (SteamIntegration.hasLobby)
                 return;
@@ -274,13 +375,11 @@ namespace Entanglement.Network
 
             if (string.IsNullOrEmpty(pendingFile))
                 return;
+            if (mounting) { MountBeforeJoin(); return; }
 
             if (CustomMapSync.HasLocalMap(pendingFile) && !Thunderstore.IsBusy && !FileTransferManager.HasActiveDownloads
                 && !Thunderstore.HasPending && !FileTransferManager.HasPendingConsent) {
-                CSteamID lobbyId = pendingLobby;
-                pendingLobby = CSteamID.Nil;
-                pendingFile = null;
-                Client.instance?.BeginSteamJoin(lobbyId);
+                MountBeforeJoin();
                 return;
             }
 
@@ -291,6 +390,17 @@ namespace Entanglement.Network
                 return;
 
             CancelDeferredJoin("Map download has failed. So you have not joined");
+        }
+
+        // The installer owns this load. Never replay the held dev scene over it.
+        public static bool TakeExpectedMap(string file) {
+            if (!SteamIntegration.hasLobby || Node.isServer ||
+                !string.Equals(expectedFile, file, StringComparison.OrdinalIgnoreCase))
+                return false;
+            expectedFile = null;
+            heldScene = -1;
+            heldReload = false;
+            return true;
         }
 
         static void ReleaseHeldScene()
@@ -319,10 +429,8 @@ namespace Entanglement.Network
         {
             if (string.IsNullOrEmpty(expectedFile))
                 return;
-            if (CustomMapSync.HasLocalMap(expectedFile)) {
-                expectedFile = null;
-                return;
-            }
+            // Extraction runs on a worker. A visible file can still be incomplete.
+            // TakeExpectedMap releases this hold on the main thread after installation.
             if (Thunderstore.IsBusy || Thunderstore.HasPending || FileTransferManager.HasActiveDownloads || FileTransferManager.HasPendingConsent)
                 return;
             if (Time.unscaledTime - expectTime < offerWaitSeconds)
@@ -339,7 +447,7 @@ namespace Entanglement.Network
         {
             if (Thunderstore.IsBusy || Thunderstore.HasPending || FileTransferManager.HasActiveDownloads || FileTransferManager.HasPendingConsent)
                 return true;
-            return !string.IsNullOrEmpty(expectedFile) && !CustomMapSync.HasLocalMap(expectedFile);
+            return !string.IsNullOrEmpty(expectedFile);
         }
 
         static bool TryParsePackage(string packed, out ThunderstorePackage package)

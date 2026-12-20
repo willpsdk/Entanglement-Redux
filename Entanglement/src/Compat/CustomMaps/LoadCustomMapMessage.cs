@@ -27,8 +27,15 @@ namespace Entanglement.Compat.CustomMaps {
 
             string mapFileName = Path.GetFileName(Encoding.UTF8.GetString(message.messageData));
             string fullPath = Path.Combine(CustomMapsPatch.customMapsPath, mapFileName);
-            if (File.Exists(fullPath))
+            if (!SteamIntegration.hasLobby || sender != SteamIntegration.lobbyOwnerId) return;
+            if (DownloadGate.AcknowledgePrepared(mapFileName)) return;
+            if (File.Exists(fullPath) && !CustomMapSync.IsRequested(mapFileName)) {
+                if (Entanglement.Patching.ClientSceneGate.IsNetworkLoadPending &&
+                    string.Equals(CustomMapSync.CurrentMapFile, mapFileName, StringComparison.OrdinalIgnoreCase))
+                    return;
+                Entanglement.Patching.ClientSceneGate.AllowNetworkLoad();
                 CustomMapsPatch.TryLoadMap(mapFileName);
+            }
             else
                 CustomMapSync.RequestMapIfMissing(sender, mapFileName);
         }

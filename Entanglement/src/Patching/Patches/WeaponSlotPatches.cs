@@ -49,9 +49,40 @@ namespace Entanglement.Patching
         }
     }
 
+    // Capture the holstered offset before the container can reparent the slot.
+    // SendToUI also runs for direct transitions. OnSendToUI keeps the first pose.
+    [HarmonyPatch(typeof(SlotContainer), "MoveToTemporaryParent")]
+    public static class InventoryContainerPatch {
+        public static void Postfix(SlotContainer __instance) {
+            try { HolsterSync.PinAfterMove(__instance.weaponSlotReciever); }
+            catch (System.Exception e) { PatchGuard.Report("InventoryContainerPatch.Postfix", e); }
+        }
+        public static void Prefix(SlotContainer __instance) {
+            try {
+                if (__instance.weaponSlotReciever)
+                    HolsterSync.OnSendToUI(__instance.weaponSlotReciever, __instance.child);
+            }
+            catch (System.Exception e) { PatchGuard.Report("InventoryContainerPatch", e); }
+        }
+    }
+
+    [HarmonyPatch(typeof(SlotContainer), "Return")]
+    public static class InventoryReturnPatch {
+        public static void Prefix(SlotContainer __instance) {
+            try {
+                if (__instance.weaponSlotReciever)
+                    HolsterSync.OnReturnFromUI(__instance.weaponSlotReciever);
+            } catch (System.Exception e) { PatchGuard.Report("InventoryReturnPatch", e); }
+        }
+    }
+
     // The radial menu's inventory takes your slots, items and all, out in front of you and back.
     [HarmonyPatch(typeof(HandWeaponSlotReciever), "SendToUI")]
     public static class WeaponSlotToUiPatch {
+        public static void Postfix(HandWeaponSlotReciever __instance) {
+            try { HolsterSync.PinAfterMove(__instance); }
+            catch (System.Exception e) { PatchGuard.Report("WeaponSlotToUiPatch.Postfix", e); }
+        }
         public static void Prefix(HandWeaponSlotReciever __instance) {
             try { HolsterSync.OnSendToUI(__instance); }
             catch (System.Exception e) { Entanglement.Patching.PatchGuard.Report("WeaponSlotToUiPatch", e); }

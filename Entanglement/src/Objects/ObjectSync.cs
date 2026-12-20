@@ -225,14 +225,11 @@ namespace Entanglement.Objects
         }
 
         public static void OnGripAttached(GameObject grip) {
-            if (!SteamIntegration.hasLobby)
-                return;
-
             // Taken from the radial inventory: out of its slot on everyone's screen now.
             try { HolsterSync.OnLocalGrab(grip); }
             catch { }
 
-            MelonCoroutines.Start(OnGripValid(grip));
+            if (SteamIntegration.hasLobby) MelonCoroutines.Start(OnGripValid(grip));
         }
 
         // We wait two frames so custom gun magazines don't spawn regular ones at 0, 0, 0 too

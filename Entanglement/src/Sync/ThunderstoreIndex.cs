@@ -270,10 +270,14 @@ namespace Entanglement.Sync
         // ---- Thunderstore's list ----------------------------------------------------------------
 
         static string CatalogPath() {
-            return Path.Combine(MelonUtils.UserDataDirectory, "Entanglement", "ts_catalog.txt");
+            return Path.Combine(MelonUtils.UserDataDirectory, "Entanglement", "ts_catalog_v2.txt");
         }
 
-        static readonly Regex VersionName = new Regex("\"full_name\"\\s*:\\s*\"([A-Za-z0-9_]+)-([A-Za-z0-9_]+)-([0-9]+\\.[0-9]+\\.[0-9]+)\"", RegexOptions.Compiled);
+        static readonly HashSet<string> codeMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        public static bool IsCodeMod(ThunderstorePackage package) {
+            lock (gate) return codeMods.Contains(package.author + "/" + package.name);
+        }
 
         static void LoadOnline() {
             bool fromDisk = false;
@@ -324,19 +328,25 @@ namespace Entanglement.Sync
         static int ParseCatalog(string json) {
             if (string.IsNullOrEmpty(json))
                 return 0;
+            var packages = MelonLoader.TinyJSON.JSON.Load(json) as MelonLoader.TinyJSON.ProxyArray;
+            if (packages == null) return 0;
             int added = 0;
             lock (gate) {
-                foreach (Match match in VersionName.Matches(json)) {
-                    string key = match.Groups[1].Value + "/" + match.Groups[2].Value;
-                    if (online.ContainsKey(key))
-                        continue;
-                    online[key] = match.Groups[3].Value;
-                    onlineList.Add(new ThunderstorePackage {
-                        author = match.Groups[1].Value,
-                        name = match.Groups[2].Value,
-                        version = match.Groups[3].Value,
-                        displayName = match.Groups[2].Value,
-                    });
+                for (int i = 0; i < packages.Count; i++) {
+                    var entry = packages[i];
+                    var versions = entry["versions"] as MelonLoader.TinyJSON.ProxyArray;
+                    if (versions == null || versions.Count == 0) continue;
+                    string author = entry["owner"].ToString(), name = entry["name"].ToString();
+                    string version = versions[0]["version_number"].ToString();
+                    string key = author + "/" + name;
+                    if (!Thunderstore.IsToken(author) || !Thunderstore.IsToken(name) ||
+                        !IsVersion(version) || online.ContainsKey(key)) continue;
+                    var categories = entry["categories"] as MelonLoader.TinyJSON.ProxyArray;
+                    if (categories != null)
+                        for (int c = 0; c < categories.Count; c++)
+                            if (categories[c].ToString() == "Code Mods") codeMods.Add(key);
+                    online[key] = version;
+                    onlineList.Add(new ThunderstorePackage { author = author, name = name, version = version, displayName = name });
                     added++;
                 }
             }
@@ -349,11 +359,12 @@ namespace Entanglement.Sync
             lock (gate) {
                 for (int i = 0; i < lines.Length; i++) {
                     string[] parts = lines[i].Trim().Split('/');
-                    if (parts.Length != 3 || !Thunderstore.IsToken(parts[0]) || !Thunderstore.IsToken(parts[1]) || !IsVersion(parts[2]))
+                    if (parts.Length != 4 || !Thunderstore.IsToken(parts[0]) || !Thunderstore.IsToken(parts[1]) || !IsVersion(parts[2]))
                         continue;
                     string key = parts[0] + "/" + parts[1];
                     if (online.ContainsKey(key))
                         continue;
+                    if (parts[3] == "code") codeMods.Add(key);
                     online[key] = parts[2];
                     onlineList.Add(new ThunderstorePackage { author = parts[0], name = parts[1], version = parts[2], displayName = parts[1] });
                     added++;
@@ -367,7 +378,7 @@ namespace Entanglement.Sync
                 List<string> lines = new List<string>();
                 lock (gate) {
                     for (int i = 0; i < onlineList.Count; i++)
-                        lines.Add(onlineList[i].author + "/" + onlineList[i].name + "/" + onlineList[i].version);
+                        lines.Add(onlineList[i].author + "/" + onlineList[i].name + "/" + onlineList[i].version + (IsCodeMod(onlineList[i]) ? "/code" : "/content"));
                 }
                 Directory.CreateDirectory(Path.GetDirectoryName(CatalogPath()));
                 File.WriteAllLines(CatalogPath(), lines.ToArray());

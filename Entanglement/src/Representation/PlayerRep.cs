@@ -1737,6 +1737,21 @@ namespace Entanglement.Representation
 
         static SLZ_Body localRagdollTemplate;
 
+        static void EnsureLocalRagdoll() {
+            if (localRagdollTemplate) return;
+            EnsureBundle();
+            GameObject prefab = playerRepBundle ? playerRepBundle.LoadAsset<GameObject>("PlayerRep") : null;
+            Transform template = prefab ? prefab.transform.Find("Ragdoll") : null;
+            localRagdollTemplate = template ? template.GetComponent<SLZ_Body>() : null;
+        }
+
+        internal static GameObject CreateFall(SLZ_Body pose, Vector3 velocity) {
+            EnsureLocalRagdoll();
+            if (!localRagdollTemplate) throw new InvalidOperationException("No ragdoll template");
+            return BuildRagdoll(localRagdollTemplate, pose, SteamIntegration.currentUserId, velocity,
+                PlayerScripts.playerPhysBody.GetComponentsInChildren<Collider>(true), true);
+        }
+
         public static void CreateLocalRagdoll() {
             try {
                 SLZ_Body pose = null;
@@ -1746,12 +1761,7 @@ namespace Entanglement.Representation
                     return;
                 }
 
-                if (!localRagdollTemplate) {
-                    EnsureBundle();
-                    GameObject prefab = playerRepBundle ? playerRepBundle.LoadAsset<GameObject>("PlayerRep") : null;
-                    Transform template = prefab ? prefab.transform.Find("Ragdoll") : null;
-                    localRagdollTemplate = template ? template.GetComponent<SLZ_Body>() : null;
-                }
+                EnsureLocalRagdoll();
                 if (!localRagdollTemplate) {
                     EntangleLogger.Warn("[Death] No ragdoll for you: the ragdoll template is missing from the bundle");
                     return;
@@ -1766,7 +1776,7 @@ namespace Entanglement.Representation
             catch (Exception e) { EntangleLogger.Warn("[Death] Could not make your ragdoll: " + e.Message); }
         }
 
-        static GameObject BuildRagdoll(SLZ_Body template, SLZ_Body pose, long ownerId, Vector3 velocity, Collider[] keepClearOf) {
+        static GameObject BuildRagdoll(SLZ_Body template, SLZ_Body pose, long ownerId, Vector3 velocity, Collider[] keepClearOf, bool temporary = false) {
             GameObject ragdollRoot = new GameObject("Ragdoll." + IdText(ownerId));
 
             GameObject newRagdoll = GameObject.Instantiate(template.gameObject);
@@ -1818,6 +1828,7 @@ namespace Entanglement.Representation
             CopyBone(pose.transform, newRagdoll.transform);
             CopyBones(pose.references, newRagdoll.GetComponent<SLZ_Body>().references);
 
+            if (temporary) return ragdollRoot;
             newRagdoll.gameObject.AddComponent<RagdollBehaviour>();
 
             if (Node.isServer && SteamIntegration.hasLobby)
@@ -2364,8 +2375,9 @@ namespace Entanglement.Representation
             data.userId = SteamIntegration.currentUserId;
 
             for (int r = 0; r < data.simplifiedTransforms.Length; r++) {
-                data.simplifiedTransforms[r].position = syncedPoints[r].position;
-                data.simplifiedTransforms[r].rotation = SimplifiedQuaternion.SimplifyQuat(syncedPoints[r].rotation);
+                var point = LocalRagdoll.PosePoint(r, syncedPoints[r]);
+                data.simplifiedTransforms[r].position = point.position;
+                data.simplifiedTransforms[r].rotation = SimplifiedQuaternion.SimplifyQuat(point.rotation);
             }
 
             data.rootPosition = syncedRoot.position;
